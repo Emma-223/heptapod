@@ -6,7 +6,7 @@ import json
 import numpy as np
 import math
 
-from .combine_tools import _safe_path
+from .combine_tools import _safe_path, _load_info_json, _write_info_json, _check_primary_keys
 
 def WriteCondorSubFile(output_path, nJobs=1, inputFiles=""):
     submit_path = output_path / "condor.sub"
@@ -21,31 +21,42 @@ def WriteCondorSubFile(output_path, nJobs=1, inputFiles=""):
     return submit_path
 
 
-class GetGridPointsTool(BaseTool):
+class AddRListsToInfoJSONTool(BaseTool):
     """
     Divides a range rMin to rMax into n_points evenly spaced points.
-    Then divides those points up among HTCondor jobs with n_points_per_job in each job and saves the job splitting to a json file.
+    Then divides those points up among HTCondor jobs with n_points_per_job in each job and saves the job splitting to the info.json file.
+
+    What is added will take the form:
+
+    {<primary_key>:
+        {<output_key>:
+            {'job_0': <list>, 'job_1': <list>, 'job_2': <list>, ...}
+        }
+    }
+
+    This will be used e.g. as an input to WriteCondorFiles to run the same combine command for multiple values of r.
 
     Args:
-    rMin: The minimum value of r
-    rMax: the maximum value of r
+    primary_keys: a comma-separated list of the primary keys to generate points for
+    rMin_key: the key storing the minimum value of r
+    rMax_key: the key storing the maximum value of r
     n_points: the total number of points to divide the range rMin - rMax into
     n_points_per_job: the number of points to run in each HTCondor job
-    mass: the signal mass hypothesis under consideration
-    quantile: the quantile under consideration
+    output_key: the key name that will store the grid
 
     Returns (JSON):
-    {"status":"ok", "output_file":<name>}
+    {"status":"ok"}
     """
 
     # ========== Runtime Fields ==========
-    rMin: float = RuntimeField(
-        default = 0.0,
-        description = "The minimum value of r"
+    primary_keys: str = RuntimeField(
+        description = 'a comma-separated list of the primary keys to generate grids for'
     )
-    rMax: float = RuntimeField(
-        default = 20,
-        description = "The maximum value of r"
+    rMin_key: str = RuntimeField(
+        description = 'the key storing the minimum value of r'
+    )
+    rMax_key: str = RuntimeField(
+        description = 'the key storing the maximum value of r'
     )
     n_points: int = RuntimeField(
         default = 50,
@@ -55,11 +66,8 @@ class GetGridPointsTool(BaseTool):
         default = 10,
         description = "the number of points to run in each HTCondor job"
     )
-    mass: int = RuntimeField(
-        description = "the signal mass hypothesis under consideration"
-    )
-    quantile: float = RuntimeField(
-        description = "the quantile under consideration"
+    output_key: str = RuntimeField(
+        description = 'the key name that will store the grid'
     )
 
     # ========== State Fields ==========
@@ -69,32 +77,130 @@ class GetGridPointsTool(BaseTool):
     #===================================
 
     def _run(self) -> str:
-        output_path = _safe_path(self.base_directory, f"gridGen/{self.mass}/{self.quantile}".replace(".","p"))
-        if not output_path.exists():
-            output_path.mkdir(exist_ok=True, parents=True)
-        output_file = output_path / "grid_points.json"
+        #output_path = _safe_path(self.base_directory, f"gridGen/{self.mass}/{self.quantile}".replace(".","p"))
+        #if not output_path.exists():
+        #    output_path.mkdir(exist_ok=True, parents=True)
+        #output_file = output_path / "grid_points.json"
+        info_dict = _load_info_json(self.base_directory)
+        primary_keys = _check_primary_keys(info_dict,self.primary_keys)
 
-        r_list = np.linspace(self.rMin,self.rMax,self.n_points).tolist()
-        n_jobs = math.ceil(self.n_points/self.n_points_per_job)
-        rValuesPerJob = {}
-        for i in range(n_jobs):
-            rValuesPerJob[f"job_{i}"] = r_list[i*self.n_points_per_job:(i+1)*self.n_points_per_job]
+        for pkey in primary_keys:
+            info_this_key = info_dict[pkey]
+            rMin = info_this_key[self.rMin_key]
+            rMax = info_this_key[self.rMax_key]
+            r_list = np.linspace(rMin,rMax,self.n_points).tolist()
+            n_jobs = math.ceil(self.n_points/self.n_points_per_job)
+            rValuesPerJob = {}
+            for i in range(n_jobs):
+                rValuesPerJob[f"job_{i}"] = r_list[i*self.n_points_per_job:(i+1)*self.n_points_per_job]
 
-        output_dict = {}
-        output_dict["rMin"] = self.rMin
-        output_dict["rMax"] = self.rMax
-        output_dict["nPoints"] = self.n_points
-        output_dict["nPointsPerJob"] = self.n_points_per_job
-        output_dict["grid"] = rValuesPerJob
+            info_dict[pkey][self.output_key] = rValuesPerJob
 
-        with open(output_file, 'w') as f:
-            json.dump(output_dict, f)
+        file_written = _write_info_json(self.base_directory, info_dict)
 
         return json.dumps({
-            "status": "ok",
-            "output_file": str(output_file)
+            "status": "ok"
         })
 
+class WriteCondorFilesTool(BaseTool):
+    """
+    Writes the submit and executable files to run Combine commands as HTCondor jobs.
+    
+    If the argument r_lists_key is used, the command will run for each value of r and the r points will be split over multiple jobs according to what you specified when you ran AddRListsToInfoJSON.
+
+    If the argument r_lists_key is unused (or an empty string), the command will run once.
+
+    With regard to input files, the tool will include the datacard. You must specify any additional input files by adding them to info.json.
+
+    Regarding the output_dir argument, the tool will automatically put results in a sub-directory named for the primary key, so the file path (relative to the current working directory) for the condor .sub/.sh files will look like: <output_dir>/<primary_key>/condor.sh, and when the job runs the output file(s) will be saved to <output_dir>/<primary_key>/<output_root_file>.root
+
+    Args:
+    primary_keys: The primary keys for which you want to write condor files
+    combine_cmd_key: the key pointing to the combine command you wish to run
+    r_lists_key: the key pointing to the output from AddRListsToInfoJSON, if applicable
+    input_files_key: the key pointing to the list of input files
+    output_dir: the directory in which to save the results of this calculation.
+
+    Returns:
+    {'status':'ok'}
+    """
+    # ========== Runtime Fields ==========
+    primary_keys: str=RuntimeField(
+        description = 'The primary keys for which you want to write condor files'
+    )
+    combine_cmd_key: str=RuntimeField(
+        description = 'the key pointing to the combine command you wish to run'
+    )
+    r_lists_key: str=RuntimeField(
+        description = 'the key pointing to the output from AddRListsToInfoJSON, if applicable',
+        default = ""
+    )
+    input_files_key: str=RuntimeField(
+        description = 'the key pointing to the list of input files',
+        default = ""
+    )
+    output_dir: str=RuntimeField(
+        description='the directory in which to save the results of this calculation.'
+    )
+    # ========== State Fields ==========
+    base_directory: str = StateField(description="working directory")
+
+    def _run(self) -> str:
+        info_dict = _load_info_json(self.base_directory)
+        primary_keys = _check_primary_keys(info_dict, self.primary_keys)
+        output_dir = _safe_path(self.base_directory, self.output_dir)
+        
+        condor_sh_template = "condor_sh_template.txt"
+        with open(condor_sh_template,'r') as f:
+            condor_file = f.read()
+            
+        for pkey in primary_keys:
+            out_dir_this_job = output_dir / pkey
+            out_dir_this_job.mkdir(parents=True, exist_ok=True)
+            condor_sh = out_dir_this_job / 'condor.sh'
+            info_dict[pkey][self.combine_cmd_key+"_output_dir"] = str(out_dir_this_job)
+            combine_cmd = info_dict[pkey][self.combine_cmd_key]
+            if self.r_lists_key:
+                combine_code = []
+                rVals_dict = info_dict[pkey][self.r_lists_key]
+                for job_id in rVals_dict.keys():
+                    rVals_strs = [str(rVal) for rVal in rVals_dict[job_id]]
+                    r_list = " ".join(rVals_strs)
+                    r_code = [
+                        f"if [ $1 -eq {job_id} ]; then\n",
+                        f"rVals = \'{r_list}\'\n",
+                        "fi\n\n"
+                    ]
+                    combine_code += r_code
+                combine_cmd += " --singlePoint $rVal -n .POINT.$rVal \n"
+
+                combine_code += [
+                    "for rVal in rVals; do\n",
+                    combine_cmd,
+                    "done\n\n",
+                    "hadd -fk207 higgsCombineTotalOutput_jobId$1.root higgsCombine.*POINT.*.root\n",
+                    "rm higgsCombine.*POINT.*root\n" 
+                ]
+                combine_code_str = " ".join(combine_code)
+                nJobs = len(rVals_dict.keys())
+            else:
+                combine_code_str = combine_cmd
+                nJobs = 1
+
+            condor_file = condor_file.format(combine_code=combine_code_str)
+            condor_sh.write_text(condor_file)
+
+            if self.input_files_key:
+                input_files = info_dict[pkey][self.input_files_key]
+            else:
+                input_files = ""
+                
+            condor_sub = WriteCondorSubFile(out_dir_this_job, nJobs, input_files)
+
+        file_written = _write_info_json(self.base_directory,info_dict)
+
+        return json.dumps({"status": "ok"})
+        
 class WriteGridGenerationCondorFilesTool(BaseTool):
     """
     Writes the submit and executable files to run grid generation with CMS Combine as HTCondor jobs for a given mass hypothesis and quantile.

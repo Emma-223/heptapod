@@ -750,6 +750,14 @@ tools:
       cross section.
     bundle: [events, event_gen, pythia]
   - module: tools.combine.combine_tools
+    name: InitializeInfoJSONTool
+    description: Initializes the info.json file that most other tools depend on.
+    bundle: combine
+  - module: tools.combine.combine_tools
+    name: AddToInfoJSONFileTool
+    description: Adds information to the info.json file.
+    bundle: combine
+  - module: tools.combine.combine_tools
     name: WriteCombineCommandTool
     description: Writes a command to be run in CMS Combine
     bundle: combine
@@ -758,40 +766,24 @@ tools:
     description: Runs a CMS Combine command
     bundle: combine
   - module: tools.combine.combine_tools
-    name: ReadLimitOutputTool
-    description: Reads the expected and/or observed limits from a root file output by combine
+    name: FindCombineOutputFilesTool
+    description: Finds output files of the form 'higgsCombine*.root' and adds their paths to the info.json file.
     bundle: combine
   - module: tools.combine.combine_tools
-    name: CollectResultsTool
-    description: Collects results from multiple masses into a single json file
+    name: ReadLimitOutputTool
+    description: Reads the expected and/or observed limits from a root file output by combine
     bundle: combine
   - module: tools.combine.combine_tools
     name: PlotTestStatsFromRootFileTool
     description: Reads a test_stat_distributions.root file and saves the plots as png and/or pdf files 
     bundle: combine
-  - module: tools.combine.combine_tools_condorJobs
-    name: GetGridPointsTool
-    description: Divides a range rMin to rMax into n_points evenly spaced points.Then divides those points up among HTCondor jobs with n_points_per_job in each job and saves the job splitting to a json file
+  - module: tools.combine.combine_tools
+    name: WriteCondorFilesTool
+    description: Writes the submit and executable files to run Combine commands as HTCondor jobs
     bundle: combine
-  - module: tools.combine.combine_tools_condorJobs
-    name: WriteGridGenerationCondorFilesTool
-    description: Writes the submit and executable files to run grid generation with CMS Combine as HTCondor jobs for a given mass hypothesis and quantile
-    bundle: combine
-  - module: tools.combine.combine_tools_condorJobs
-    name: CheckJobOutputTool
-    description: Checks that the actual output of an HTCondor job submission matches the expected output
-    bundle: combine
-  - module: tools.combine.combine_tools_condorJobs
-    name: LookupRRangeTool
-    description: Looks up the range of signal strength r to be considered in a grid generation calculation for a given mass and quantile
-    bundle: combine
-  - module: tools.combine.combine_tools_condorJobs
-    name: InitializeRRangesTool
-    description: Uses the result of an asymptotic limit calculation to guess the r ranges for a grid generation calculation
-    bundle: combine
-  - module: tools.combine.combine_tools_condorJobs
-    name: WriteExtractLimitOutputCondorFilesTool
-    description: Writes the HTCondor submit and executable files to extract the limits from a grid generation calculation.
+  - module: tools.combine.combine_tools
+    name: AddRListsToInfoJSONTool
+    description: Divides a range rMin to rMax into n_points evenly spaced points. Then divides those points up among HTCondor jobs with n_points_per_job in each job and saves the job splitting to the info.json file.
     bundle: combine
   - module: tools.hepmc.hepmc
     name: JSONLToHepMCTool

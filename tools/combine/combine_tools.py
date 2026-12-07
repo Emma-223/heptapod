@@ -3,6 +3,7 @@ from orchestral.tools.base.field_utils import RuntimeField, StateField
 from pathlib import Path
 import subprocess
 import json
+import yaml
 from ROOT import TFile, TTree
 
 def _safe_path(base_directory: str, filename: str) -> Path:
@@ -13,39 +14,214 @@ def _safe_path(base_directory: str, filename: str) -> Path:
         raise ValueError(f"path escapes the working directory: {filename}")
     return full
 
-class WriteCombineCommandTool(BaseTool):
+def _load_info_json(base_directory):
+    """Load the info.json file"""
+    file_path = _safe_path(base_directory, "info.json")
+    if not file_path.exists():
+        raise FileNotFoundError("Could not find info.json file")
+    with file_path.open('r') as f:
+        info_dict = json.load(f)
+    return info_dict
+
+def _write_info_json(base_directory, info_dict):
+    """write (or re-write) the info.json file"""
+    file_path = _safe_path(base_directory, "info.json")
+    with file_path.open('w') as f:
+        json.dump(info_dict,f,indent=2)
+    return str(file_path)
+
+def _check_primary_keys(info_dict, key_list):
+    """Check the given list of primary keys against what is actually in info_dict. If all exist, return them as a list"""
+    keys = key_list.split(",")
+    missing_keys = []
+    for key in keys:
+        if not key in info_dict:
+            missing_keys.append(key)
+    if missing_keys:
+        raise KeyError(f"keys {missing_keys} are not present in info.json")
+    return keys
+    
+
+class InitializeInfoJSONTool(BaseTool):
     """
-    Writes a command for CMS Combine given a signal mass hypothesis.
+    Initializes the info.json file that most other tools depend on. The output of this tool contains the primary keys and datacard paths, as well as any additional information specified by the user in the initial_inputs.yaml file.
+    Returns a list of the primary keys.
 
-    Do NOT run the output of WriteCombineCommand in a terminal. Instead, pass the combine_command output of WriteCombineCommand to the combine_command argument of RunCommand.
-
-    Args:
-        combine_method: The method of Combine to run. One of AsymptoticLimits, HybridNew, or MultiDimFit.
-        mass: The signal mass hypothesis to use.
-        seed: The seed to use for randomization. Use -1 unless the user requests a specific seed.
-        method_specific_options: specific options for the chosen method.
-        user_options: extra options provided by the user. Do not put anything in this argument unless the user gives you the specific option(s) to add.
-        is_condor_job: Will the output of this tool be passed to WriteGridGenerationCondorFiles and run as an HTCondor job?
-        rMin: The minimum value of r. Defaults to 0.
-        rMax: The maximum value of r. Defaults to 20.
-
-    Returns (JSON):
-        {status: "ok", "combine_command": "<str>", combine_method: "<str>", mass: "<GeV>"}
+    Returns:
+    {"status": "ok", "info_json_file": <name>, "primary_keys": <string>}
 
     Errors:
-        Returns a formatted error if the datacard is missing
+    Returns a formatted error if the info.json file already exists, or if no datacard exists for a given key.
+    """
+    # ========== State Field =========
+    base_directory: str = StateField(
+        description="Working directory"
+    )
+
+    def _run(self)->str:
+        yaml_file_path = _safe_path(self.base_directory,"initial_inputs.yaml")
+        if not yaml_file_path.exists():
+            return self.format_error(
+                error="file not found",
+                reason="no initial_inputs.yaml file in the current working directory",
+                suggestion="inform the user that they have not provided the inital_inputs.yaml file"
+            )
+            
+        json_file_path = _safe_path(self.base_directory,"info.json")
+        if json_file_path.exists():
+            return self.format_error(
+                error="file already exists",
+                reason="an info.json file already exists in the current working directory"
+            )
+
+        with yaml_file_path.open('r') as f:
+            try:
+                info_dict = yaml.safe_load(f)
+            except Exception as e:
+                return self.format_error(
+                    error="could not load initial_inputs.yaml",
+                    reason="something went wrong when loading initial_inputs.yaml",
+                    context=f"the following error message occurred: {e}",
+                    suggestion="if the error appears to be a formatting issue, try to edit initial_inputs.yaml to correct it. Otherwise, stop and notify the user"
+                )
+            
+        #check for existence of datacards
+        missing_cards = []
+        for key in info_dict.keys():
+            try:
+                datacard = info_dict[key]['datacard']
+            except KeyError as e:
+                return self.format_error(
+                    error="no datacard found",
+                    reason=f"the info loaded from initial_inputs.yaml did not contain an entry info_dict[{key}]['datacard']",
+                    context=f"keys present for entry {key} = {info_dict[key].keys()}",
+                    suggestion="if the error seems simple, like a typo in initial_inputs.yaml, try to fix it. Otherwise, stop and inform the user"
+                )
+            #We found the datacard path, now check that it exsits
+            if not Path(datacard).exists():
+                missing_cards.append(datacard)
+                
+        if len(missing_cards):
+            return self.format_error(
+                error="missing files",
+                reason=f"the following datacard paths do not exist:{missing_cards}",
+                suggestion=f"stop and inform the user that they have provided invalid datacard paths in initial_inputs.yaml"
+            )
+            
+        file_written = _write_info_json(self.base_directory, info_dict)
+        key_list = list(info_dict.keys())
+        key_str = ",".join(key_list)
+        return json.dumps({
+            "status":"ok", "info_json_file":file_written, "primary_keys": key_str
+        })
+
+class AddToInfoJSONFileTool(BaseTool):
+    """
+    Adds information to the info.json file. 
+
+    Args:
+    primary_keys: The primary keys for which the info will be added. Use a comma-separated list to add the same info for multiple keys.
+    new_key: the name of the new key
+    values: the value(s) associated with the new key. Can take a comma-separated list in the same order as the list of primary keys
+    data_type: the data type of the values, e.g. 'int', 'str', 'bool', 'float'.
+
+    Example:
+    { '300': {'datacard': <path>}, '400': {'datacard': <path>} }
+    -> primary_keys='300', new_key='scale_factor', values='0.001316' ->
+    { '300': {'datacard': <path>, 'scale_factor': 0.001316}, '400': {'datacard': <path>} }
+    -> primary_keys='300,400', new_key='rMax', values='10,15' ->
+    { '300': {'datacard': <path>, 'scale_factor': 0.001316, 'rMax': 10}, '400': {'datacard': <path>, 'rMax': 15} }
+    """
+
+    # ========== Runtime Fields ==========
+    primary_keys: str = RuntimeField(
+        description = 'The primary keys for which the info will be added. Use a comma-separated list to add the same info for multiple keys.'
+    )
+    new_key: str = RuntimeField(
+        description = 'the name of the new key'
+    )
+    values: str = RuntimeField(
+        description = 'the value(s) associated with the new key. Can take a comma-separated list in the same order as the list of primary keys'
+    )
+    data_type: str = RuntimeField(
+        description = 'the data type of the values, one of \'int\', \'str\', \'bool\', \'float\''
+    )
+    # ========== State Fields ==========
+    base_directory: str = StateField(
+        description = 'working directory'
+    )
+
+    def _run(self) -> str:
+        
+        info_dict = _load_info_json(self.base_directory)
+            
+        value_list = self.values.split(",")
+        primary_key_list = _check_primary_keys(info_dict, self.primary_keys) #self.primary_keys.split(",")
+
+        for i,val in enumerate(value_list):
+            primary_key = primary_key_list[i]
+                
+            if 'str' in self.data_type.lower():
+                val_to_use = val
+            elif 'int' in self.data_type.lower():
+                val_to_use = int(val)
+            elif 'float' in self.data_type.lower():
+                val_to_use = float(val)
+            elif 'bool' in self.data_type.lower():
+                if 'false' in val.lower():
+                    val_to_use=False
+                else:
+                    val_to_use=True
+            else:
+                return self.format_error(
+                    error="unkown data type",
+                    reason="the provided data type is not one of str, int, float or bool",
+                    context=f"data_type={self.data_type}"
+                )
+            info_dict[primary_key][self.new_key] = val_to_use
+
+        file_written = _write_info_json(self.base_directory, info_dict)
+
+        return json.dumps({"status": "ok"})
+
+class WriteCombineCommandTool(BaseTool):
+    """
+    Writes a command for CMS Combine based on the contents of the info.json file.
+    The info.json file MUST contain the keys 'mass' and 'datacard' for each primary key you wish to run over.
+    
+    The key 'seed' is optional. It is used to set the seed combine uses for randomization. If this key is not in info.json, then combine will choose a randomly-generated seed.
+
+    If the inputs 'rMin_key' and 'rMax_key' are left as empty strings, the minimum and maximum allowed values of r will default to 0 and 20, respectively.
+
+    Args:
+        combine_method: The method of Combine to run. See references/combine_help.txt for available methods.
+        primary_keys: a comma-separated list of the primary keys in info.json to write commands for. Use 'all' to loop over all keys.
+        output_key: the key that will be used to store the command in info.json. Choose a short but descriptive name such as 'cmd_asymptotic' or 'cmd_toys_grid_0p5'.
+        rMin_key: the key storing the minimum value of r
+        rMax_key: the key storing the maximum value of r
+        method_specific_options: specific options for the chosen method.
+        user_options: extra options provided by the user. Do not put anything in this argument unless the user gives you the specific option(s) to add. This can contain placeholders inside {} IF AND ONLY IF the placeholder name is present as a key in info.json.
+        container: True/False, will the command be run in a container?
+
+    Returns (JSON):
+        {status: "ok"}
     """
     
     # =========== Runtime fields ==========
     combine_method: str = RuntimeField(
         description="The method of Combine to run. One of AsymptoticLimits, HybridNew, or MultiDimFit."
     )
-    mass: int = RuntimeField(
-        description="The signal mass hypothesis to use"
+    primary_keys: str = RuntimeField(
+        description="a comma-separated list of the primary keys in info.json to write commands for. Use 'all' to loop over all keys"
     )
-    seed: int = RuntimeField(
-        deafult=-1,
-        description="The seed to use for randomization. Use -1 unless the user requests a specific seed."
+    output_key: str = RuntimeField(
+        description="the key that will be used to store the output command in info.json"
+    )
+    rMin_key: str = RuntimeField(
+        description = 'the key storing the minimum value of r'
+    )
+    rMax_key: str = RuntimeField(
+        description = 'the key storing the maximum value of r'
     )
     method_specific_options: str = RuntimeField(
         default="",
@@ -55,23 +231,12 @@ class WriteCombineCommandTool(BaseTool):
         default="",
         description="extra options provided by the user. Do not put anything in this argument unless the user gives you the specific option(s) to add."
     )
-    is_condor_job: bool = RuntimeField(
+    container: bool = RuntimeField(
         default = False,
-        description = "Will the output of this tool be passed to WriteGridGenerationCondorFiles and run as an HTCondor job?"
-    )
-    rMin: float = RuntimeField(
-        default=0.0,
-        description="The minimum value of r. Defaults to 0."
-    )
-    rMax: float = RuntimeField(
-        default = 20.0,
-        description="The maximum value of r. Defaults to 20."
+        description = "True/False, will the command be run in a container?"
     )
 
     # ========== State fields ==========
-    datacards_by_mass: str = StateField(
-        description="json file which can be loaded into a python dict with masses as keys and absolute paths to datacards as values"
-    )
     base_directory: str = StateField(
         description="Working directory"
     )
@@ -82,18 +247,8 @@ class WriteCombineCommandTool(BaseTool):
     #===================================
 
     def _run(self) -> str:
-            
-        with open(self.datacards_by_mass, 'r') as f:
-            datacards_dict = json.load(f)
-        datacard_file = datacards_dict[str(self.mass)]
-        
-        if not Path(datacard_file).exists():
-            return self.format_error(
-                error="File not found",
-                reason="The datacard file does not exist. The provided path was likely incorrect.",
-                context=f"datacard_file={datacard_file}",
-                suggestion="Check that the path to the datacards is correct and is an absolute path"
-            )
+
+        info_dict = _load_info_json(self.base_directory)
         if self.combine_container != "":
             if not Path(self.combine_container).exists():
                 return self.format_error(
@@ -104,51 +259,75 @@ class WriteCombineCommandTool(BaseTool):
                 )
 
         # combine -M [method] [datacard] [options]
-        combine_command = f"combine -M {self.combine_method} {datacard_file} -m {self.mass} --seed {self.seed} --rMin {self.rMin} --rMax {self.rMax} "
-
-        combine_command += " " + self.method_specific_options
-        combine_command += " " + self.user_options
+        #combine_command = f"combine -M {self.combine_method} {datacard_file} -m {self.mass} --seed {self.seed} --rMin {self.rMin} --rMax {self.rMax} "
+        if self.primary_keys.lower()=='all':
+            key_list = info_dict.keys()
+        else:
+            key_list = _check_primary_keys(info_dict, self.primary_keys)#self.primary_keys.split(",")
+            
+        for primary_key in key_list:
+            info_this_key = info_dict[primary_key]
+            combine_command = f"combine -M {self.combine_method} "
+            combine_command += r"{datacard} -m {mass} "
+            if 'seed' in info_this_key:
+                combine_command += r" -s {seed} "
+            else:
+                combine_command += " -s -1 "
+            if self.rMin_key:
+                combine_command += r" --rMin {" + f"{self.rMin_key}" + r"} "
+            if self.rMax_key:
+                combine_command += r" --rMax {" + f"{self.rMax_key}" + r"} "
+                
+            combine_command += " " + self.method_specific_options
+            combine_command += " " + self.user_options
+            try:
+                combine_command = combine_command.format(**info_this_key)
+            except KeyError as e:
+                return self.format_error(
+                    error=e,
+                    reason=f"one or more of the requested keys are not in info.json for primary key {primary_key}",
+                    context=f"available keys={info_this_key.keys()}"
+                )
 
         # run in a container if one was provided, otherwise don't
-        datacard_directory = Path(datacard_file).parent
-        if (self.combine_container != "") and not self.is_condor_job:
-            cmd_to_run = "apptainer exec --no-home -B " + self.base_directory + " -B " + str(datacard_directory) + " " + self.combine_container + " " + combine_command
-        else:
-            cmd_to_run = combine_command
-                
+            datacard_directory = Path(info_this_key['datacard']).parent
+            if self.container:
+                cmd_to_run = "apptainer exec --no-home -B " + self.base_directory + " -B " + str(datacard_directory) + " " + self.combine_container + " " + combine_command
+            else:
+                cmd_to_run = combine_command
+
+            info_dict[primary_key][self.output_key] = cmd_to_run
+            
+        file_written = _write_info_json(self.base_directory, info_dict)    
         return json.dumps(
-            {"status": "ok",
-             "combine_command": cmd_to_run,
-             "mass": self.mass,
-             "combine_method": self.combine_method}
+            {"status": "ok"}
         )
         
 
 class RunCombineCommandTool(BaseTool):
     """
-    Runs a combine command in a terminal and records the name of the output file. 
+    Gets a combine command from info.json and runs it in a terminal, then records the name of the output file to info.json. 
     You create the command by calling WriteCombineCommand. 
-    You MUST run ALL combine commands using this tool.
-    If combine_method is HybridNew, the command may take 5 to 10 minutes to run.
-    If the user requests that you save the results to a specific directory, use that as the root_file_directory option. Do not make the directory yourself, because the tool will do it for you.
+    Returns the name of the output root file and the key name used to store the file path in info.json
 
     Args:
-        combine_command: the command to run, output by WriteCombineCommand
-        mass: the signal mass hypothesis
+        primary_key: The primary key for which you want to run the command
+        command_key: The name of the key holding the combine command for this primary key, e.g. 'cmd_asymptotic'
+        output_directory: The name of the output directory to store the results. The output file will go in a sub-folder named after the primary key like [output_directory]/[primary_key]
 
     Returns (JSON):
-        {"status": "ok", "combine_command": "<str>", "output_root_file_name": "<name>", "output_root_file_directory": "<name>", "mass": "<GeV>", "combine_method": "<str>"}
+        {"status": "ok", "output_root_file": "<name>", "output_key": "<name>"}
     """
 
     #========== Runtime Fields ==========
-    combine_command: str = RuntimeField(
-        description = "the command to run, output by WriteCombineCommand"
+    primary_key: str = RuntimeField(
+        description = 'The primary key for which you want to run the command'
     )
-    mass: int = RuntimeField(
-        description = "the signal mass hypothesis"
+    command_key: str = RuntimeField(
+        description = 'The name of the key holding the combine command for this primary key'
     )
-    combine_method: str = RuntimeField(
-        description = "the combine method being run"
+    output_directory: str = RuntimeField(
+        description = 'The name of the output directory to store the results'   
     )
 
     #========== State Fields ==========
@@ -157,22 +336,24 @@ class RunCombineCommandTool(BaseTool):
     )
     
     def _run(self) -> str:
-        #Name the directory after the method used, store results in a sub-directory named for the mass
-        output_dir = _safe_path(self.base_directory, f"{self.combine_method}/{self.mass}")
+        info_dict = _load_info_json(self.base_directory)
+        
+        output_dir = _safe_path(self.base_directory, f"{self.output_directory}/{self.primary_key}")
         if not Path(output_dir).is_dir():
             Path(output_dir).mkdir(parents=True)
 
         # save exact command that was run for later reference
-        cmd_file = output_dir / "command_{}_{}.txt".format(self.combine_method,self.mass)
-        cmd_file.write_text(self.combine_command)
-
+        #cmd_file = output_dir / "command_{}_{}.txt".format(self.combine_method,self.mass)
+        #cmd_file.write_text(self.combine_command)
+        #Above not necessary if we store the command in the info.json file
+        combine_command = info_dict[self.primary_key][self.command_key]
         # run command in output_dir so the root file ends up there
-        process = subprocess.run(self.combine_command.split(),capture_output=True,text=True,cwd=output_dir)
+        process = subprocess.run(combine_command.split(),capture_output=True,text=True,cwd=output_dir)
 
         # save stderr and stdout for later reference
         output_lines = process.stdout.split("\n")
-        std_out_file = output_dir / "std_out_{}_{}.txt".format(self.combine_method,self.mass)
-        std_err_file = output_dir / "std_err_{}_{}.txt".format(self.combine_method,self.mass)
+        std_out_file = output_dir / "std_out_{}.txt".format(self.command_key)
+        std_err_file = output_dir / "std_err_{}.txt".format(self.command_key)
         std_out_file.write_text(process.stdout)
         std_err_file.write_text(process.stderr)
         
@@ -183,7 +364,7 @@ class RunCombineCommandTool(BaseTool):
                 seed = line.split()[-1]
 
         # How the output file should look. We should find exactly one file that matches this pattern.
-        output_pattern = "higgsCombine*"+self.combine_method+"*"+str(self.mass)+"*"+seed+"*"+".root"
+        output_pattern = "higgsCombine*"+str(info_dict[self.primary_key]['mass'])+"*"+seed+"*"+".root"
 
         output_file = list(Path(output_dir).glob(output_pattern))
         if len(output_file) == 0:
@@ -199,47 +380,136 @@ class RunCombineCommandTool(BaseTool):
                 suggestion="Check that the output of each command is being saved to a separate directory"
             )
             
-        output_name = output_file[0].name
+        output_name = str(output_file[0])
+
+        info_dict[self.primary_key][self.command_key+"_output_file"] = output_name
+        file_written = _write_info_json(self.base_directory, info_dict)
 
         return json.dumps(
             {
                 "status": "ok",
-                "combine_command": self.combine_command,
-                "output_root_file_name": str(output_name),
-                "output_directory": str(output_dir),
-                "mass": self.mass,
-                "combine_method": self.combine_method
+                "output_root_file": output_name,
+                "output_key": self.command_key+"_output_file"
             }
         )
 
 
+class FindCombineOutputFilesTool(BaseTool):
+    """
+    Finds output files of the form 'higgsCombine*.root' and adds their paths to the info.json file.
+
+    Args:
+        primary_keys: a comma-separated list of the primary keys you wish to run over
+        output_dir_key: the key in info.json pointing to the output directories you wish to search
+        required_text: if specified, the filename must contain this text. Can take a comma-separated list of mutliple strings. Note that the tool requires the text 'higgsCombine' by default.
+        expected_n_files: the number of files you expect to find. Defaults to 1. Use -1 if you do not know how many files.
+
+    Returns:
+        {'status':'ok'}
+    """
+
+    # ========== Runtime Fields ==========
+    primary_keys: str=RuntimeField(
+        description='a comma-separated list of the primary keys you wish to run over'
+    )
+    output_dir_key: str=RuntimeField(
+        description='the key in info.json pointing to the output directories you wish to search'
+    )
+    required_text: str=RuntimeField(
+        description='if specified, the filename must contain this text. Can take a comma-separated list of mutliple strings.',
+        default = ""
+    )
+    expected_n_files: int=RuntimeField(
+        description='the number of files you expect to find. Defaults to 1. Use -1 if you do not know how many files.',
+        default=1
+    )
+
+    # ========== State Field ==========
+    base_directory: str=StateField(
+        description='working directory'
+    )
+
+    def _run(self) -> str:
+        info_dict = _load_info_json(self.base_directory)
+
+        if self.primary_keys =='all':
+            primary_keys = info_dict.keys()
+        else:
+            primary_keys = _check_primary_keys(info_dict, self.primary_keys)
+
+        if self.required_text:
+            required_list = self.required_text.split(",")
+
+        for pkey in primary_keys:
+            out_dir = Path(info_dict[pkey][self.output_dir_key])
+            root_files = list(out_dir.glob("higgsCombine*.root"))
+            if not root_files:
+                return self.format_error(
+                    error="no files found",
+                    reason="glob for higgsCombine*.root returned no files",
+                    context=f"looked in directory {str(out_dir)}",
+                    suggestion="jobs may still be running for this result"
+                )
+            if self.expected_n_files>0 and (not len(root_files) == self.expected_n_files):
+                return self.format_error(
+                    error="wrong number of files",
+                    reason=f"you expected {self.expected_n_files} files but there are {len(root_files)}",
+                    context=f"primary_key={pkey}, looked in dir {str(output_dir)}"
+                )
+            matching_files = []
+            for f in root_files:
+                has_text = []
+                for text in required_list:
+                    has_text.append(text in f.name())
+                if all(has_text):
+                    matching_files.append(str(f))
+                    
+            info_dict[pkey][self.output_dir_key.replace("dir","files")] = matching_files
+
+        file_written=_write_info_json(self.base_directory,info_dict)
+
+        return json.dumps({'status':'ok'})
+            
 class ReadLimitOutputTool(BaseTool):
     """
-    Reads from a root file to get the output of a limit calculation performed with combine. 
+    Reads from a root file to get the output of a limit or significance calculation performed with combine and saves the result to info.json.
+    Note: limits run with method AsymptoticLimits will return all quantiles in one file.
+    Anything else will return separate files for each quantile.
+    So, for asymptotic limits you can run this tool once to get all quantiles. 
+    For everything else, you will need to run this tool separately for each quantile.
 
-    Use this when you have a file of the type "higgsCombine.[method].*.root", 
-    where "method" is one of AsymptoticLimits or HybridNew, 
-    and you want the limits on the signal strength r.
+    What is added to info.json is of the form:
+    #for asymptotic limits:
+    { <primary_key>: 
+      { <output_key>: 
+        { '0.025': <float>, '0.160': <float>, '0.500': <float>, '0.840': <float>, '0.975': <float>, '-1.00': <float> }
+      }
+    }
+    #for other methods:
+    { <primary_key>: 
+      { <output_key>: 
+        { <quantile>: <float> }
+      }
+    }
 
     Args: 
-        root_file: The root file (relative to the working directory) produced when the Combine method is AsymptoticLimits or HybridNew. This file should already exist when you call this tool. The tool supports wildcards in the file name, e.g. path/to/higgsCombine*LimitOutput*.root
-        output_limits_file: File name to write the limit results to, relative to the working directory. This should be a json file. It is just a filename, not a path.
-        mass: The signal mass hypothesis that produced these limits.
+        primary_keys: a comma-separated list of the primary keys you wish to read results for, or "all" to read results for all primary keys
+        root_file_key: the name of the secondary key which corresponds to the root file path
+        output_key: the key name which will be used to store the limit output. Choose a short but descriptive name such as limit_asym or limit_toys.
 
     Returns (JSON):
-        {"status": "ok", "output_file": "<name>"}
+        {"status": "ok"}
 
     """
     # ========== Runtime Fields ==========
-    root_file: str = RuntimeField(
-        description = "The root file (relative to the working directory) produced when the Combine method is AsymptoticLimits or HybridNew. This file should already exist when you call this tool. The tool supports wildcards in the file name, e.g. path/to/higgsCombine*LimitOutput*.root"
+    primary_keys: str = RuntimeField(
+        description = 'a comma-separated list of the primary keys you wish to read results for, or "all" to read results for all primary keys'
     )
-    output_limit_file: str = RuntimeField(
-        default = "limits.json",
-        description = "File name to write the limit results to. This should be a json file. It is just a filename, not a path."
+    root_file_key: str = RuntimeField(
+        description = 'the name of the secondary key which corresponds to the root file path'
     )
-    mass: int = RuntimeField(
-        description = "The signal mass hypothesis that produced these limits"
+    output_key: str = RuntimeField(
+        description = 'the key name which will be used to store the limit output'
     )
     
     # ========== State Fields ==========
@@ -251,49 +521,61 @@ class ReadLimitOutputTool(BaseTool):
         
     def _run(self) -> str:
 
-        root_files_found = list(Path(self.base_directory).glob(self.root_file))
+        info_dict = _load_info_json(self.base_directory)
 
-        if len(root_files_found) > 1:
-            return self.format_error(
-                error="found too many files",
-                reason=f"should find exactly one file matching pattern, instead found {len(root_files_found)}.",
-                context=f"root_file={self.root_file}",
-                suggestion="use a more specific pattern in the root_file argument."
-            )
-        if len(root_files_found)==0:
-            return self.format_error(
-                error="file not found",
-                reason=f"did not find a root file matching pattern {self.root_file}",
-                suggestion="check that root_file is specified relative to the working directory"
-            )
+        if self.primary_keys.lower() == 'all':
+            primary_keys = info_dict.keys()
+        else:
+            primary_keys = _check_primary_keys(info_dict, self.primary_keys)#self.primary_keys.split(",")
+
+        for pkey in primary_keys:
+            if not self.root_file_key in info_dict[pkey]:
+                return self.format_error(
+                    error = "key error",
+                    reason = f"the info.json file does not contain the secondary key {self.root_file_key} for primary key {pkey}",
+                    context = f"available secondary keys for {pkey} are {info_dict[pkey].keys()}",
+                    suggestion = "check that the root_file_key argument is correct"
+                )
+            root_file = Path(info_dict[pkey][self.root_file_key])
+            root_file_dir = root_file.parent()
+            root_file_name = root_file.name()
+
+            root_files_found = list(root_file_dir.glob(root_file_name))
+
+            if len(root_files_found) > 1:
+                return self.format_error(
+                    error="found too many files",
+                    reason=f"should find exactly one file matching pattern, instead found {len(root_files_found)}.",
+                    context=f"root_file={root_file}, primary_key={pkey}",
+                    suggestion="check that only one job ran in this directory"
+                )
+            if len(root_files_found)==0:
+                return self.format_error(
+                    error="file not found",
+                    reason=f"did not find a root file matching pattern {root_file}",
+                    context=f"primary_key={pkey}",
+                    suggestion="check that a job ran to completion in this directory, and that the output file has not been moved or deleted"
+                )
             
-        root_file = Path(root_files_found[0]).relative_to(self.base_directory)
-        root_file_full = _safe_path(self.base_directory, root_file)
+            root_file_full = root_files_found[0]
         
-        if "/" in self.output_limit_file:
-            return self.format_error(
-                error="Invalid filename",
-                reason="The name provided for the output limit json file is a path, not a plain filename.",
-                suggestion="Use a plain filename such as 'limits_[mass].json"
-            ) # agent kept wanting to make directories for this file to live in. We want to force it to live in the same directory as the other outputs
-        out_path = root_file_full.parent / self.output_limit_file
-        print(out_path)
-        # standard ROOT way of getting info from a tree. Makes a dict with quantiles as the keys and limits as the values. 
-        limit_file = TFile.Open(str(root_file_full))
-        limit_tree = limit_file.Get("limit")
+            # standard ROOT way of getting info from a tree. Makes a dict with quantiles as the keys and limits as the values. 
+            limit_file = TFile.Open(root_file_full)
+            limit_tree = limit_file.Get("limit")
 
-        limit_dict = {}
+            limit_dict = {}
 
-        for quantile in limit_tree:
-            quantStr = str(round(quantile.quantileExpected,3))
-            limit_dict[quantStr] = quantile.limit
+            for quantile in limit_tree:
+                quantStr = str(round(quantile.quantileExpected,3))
+                limit_dict[quantStr] = quantile.limit
 
-        # put the mass in too
-        limit_dict["mass"] = self.mass
+            # put the mass in too
+            #limit_dict["mass"] = self.mass
+            info_dict[pkey][self.output_key] = limit_dict
 
-        out_path.write_text(json.dumps(limit_dict))
+        file_written = _write_info_json(self.base_directory, info_dict)
 
-        return json.dumps({"status": "ok", "output_file": str(out_path)})
+        return json.dumps({"status": "ok"})
 
 class CollectResultsTool(BaseTool):
     """

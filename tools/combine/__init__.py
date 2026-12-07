@@ -1,16 +1,21 @@
 """Tools to run CMS Combine"""
-from .combine_tools import WriteCombineCommandTool, RunCombineCommandTool, ReadLimitOutputTool, CollectResultsTool, PlotTestStatsFromRootFileTool
-from .combine_tools_condorJobs import GetGridPointsTool, WriteGridGenerationCondorFilesTool, CheckJobOutputTool, LookupRRangeTool, InitializeRRangesTool, WriteExtractLimitOutputCondorFilesTool
+from .combine_tools import WriteCombineCommandTool, RunCombineCommandTool, ReadLimitOutputTool, CollectResultsTool, PlotTestStatsFromRootFileTool, InitializeInfoJSONTool, AddToInfoJSONFileTool, FindCombineOutputFilesTool
+from .combine_tools_condorJobs import AddRListsToInfoJSONTool, WriteCondorFilesTool
 
 __all__ = ["WriteCombineCommandTool",
-           "RunCommandTool",
+           "InitializeInfoJSONTool",
+           "AddToInfoJSONFileTool",
+           "RunCombineCommandTool",
+           "FindCombineOutputFilesTool",
            "ReadLimitOutputTool",
-           "CollectResultsTool",
+           #"CollectResultsTool",
            "PlotTestStatsFromRootFileTool",
-           "GetGridPointsTool", 
-           "WriteGridGenerationCondorFilesTool", 
-           "CheckJobOutputTool", 
-           "LookupRRangeTool", 
-           "InitializeRRangesTool",
-           "WriteExtractLimitOutputCondorFilesTool"
+           #"GetGridPointsTool", 
+           #"WriteGridGenerationCondorFilesTool", 
+           #"CheckJobOutputTool", 
+           #"LookupRRangeTool", 
+           #"InitializeRRangesTool",
+           #"WriteExtractLimitOutputCondorFilesTool",
+           "AddRListsToInfoJSONTool",
+           "WriteCondorFilesTool",
           ]

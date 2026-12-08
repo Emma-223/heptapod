@@ -160,22 +160,23 @@ class WriteCondorFilesTool(BaseTool):
             condor_sh = out_dir_this_job / 'condor.sh'
             info_dict[pkey][self.combine_cmd_key+"_output_dir"] = str(out_dir_this_job)
             combine_cmd = info_dict[pkey][self.combine_cmd_key]
+            print(f"pkey={pkey}, combine_cmd={combine_cmd}")
             if self.r_lists_key:
                 combine_code = []
                 rVals_dict = info_dict[pkey][self.r_lists_key]
-                for job_id in rVals_dict.keys():
+                for i,job_id in enumerate(rVals_dict.keys()):
                     rVals_strs = [str(rVal) for rVal in rVals_dict[job_id]]
                     r_list = " ".join(rVals_strs)
                     r_code = [
-                        f"if [ $1 -eq {job_id} ]; then\n",
-                        f"rVals = \'{r_list}\'\n",
+                        f"if [ $1 -eq {i} ]; then\n",
+                        f"rVals=\'{r_list}\'\n",
                         "fi\n\n"
                     ]
                     combine_code += r_code
                 combine_cmd += " --singlePoint $rVal -n .POINT.$rVal \n"
 
                 combine_code += [
-                    "for rVal in rVals; do\n",
+                    "for rVal in $rVals; do\n",
                     combine_cmd,
                     "done\n\n",
                     "hadd -fk207 higgsCombineTotalOutput_jobId$1.root higgsCombine.*POINT.*.root\n",
@@ -186,9 +187,9 @@ class WriteCondorFilesTool(BaseTool):
             else:
                 combine_code_str = combine_cmd
                 nJobs = 1
-
-            condor_file = condor_file.format(combine_code=combine_code_str)
-            condor_sh.write_text(condor_file)
+            print(combine_code_str)
+            condor_file_this_job = condor_file.format(combine_code=combine_code_str)
+            condor_sh.write_text(condor_file_this_job)
 
             if self.input_files_key:
                 input_files = info_dict[pkey][self.input_files_key]

@@ -221,7 +221,7 @@ bundles:
   # ── Statistical analysis in CMS Combine ───────────
   combine: 
     requires: [datacards_by_mass]
-    deps: [root]
+    deps: [root, pyyaml>=6.0]
     # note: the root version that Combine itself needs will be included in the container or CMSSW environment you use to run Combine.
     # It is included as a dependency here purely for ReadLimitOutputTool.
     # Further, note that while root can be installed with pip, this seems to be a very new thing, and it has different version numbers from the main root documentation. See https://pypi.org/project/root/
@@ -777,11 +777,11 @@ tools:
     name: PlotTestStatsFromRootFileTool
     description: Reads a test_stat_distributions.root file and saves the plots as png and/or pdf files 
     bundle: combine
-  - module: tools.combine.combine_tools
+  - module: tools.combine.combine_tools_condorJobs
     name: WriteCondorFilesTool
     description: Writes the submit and executable files to run Combine commands as HTCondor jobs
     bundle: combine
-  - module: tools.combine.combine_tools
+  - module: tools.combine.combine_tools_condorJobs
     name: AddRListsToInfoJSONTool
     description: Divides a range rMin to rMax into n_points evenly spaced points. Then divides those points up among HTCondor jobs with n_points_per_job in each job and saves the job splitting to the info.json file.
     bundle: combine

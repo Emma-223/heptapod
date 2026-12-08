@@ -537,11 +537,14 @@ class ReadLimitOutputTool(BaseTool):
                     suggestion = "check that the root_file_key argument is correct"
                 )
             root_file = Path(info_dict[pkey][self.root_file_key])
-            root_file_dir = root_file.parent()
-            root_file_name = root_file.name()
+            print(root_file)
+            root_file_dir = root_file.parent
+            print(root_file_dir)
+            root_file_name = root_file.name
+            print(root_file_name)
 
             root_files_found = list(root_file_dir.glob(root_file_name))
-
+            print(root_files_found)
             if len(root_files_found) > 1:
                 return self.format_error(
                     error="found too many files",
@@ -560,7 +563,7 @@ class ReadLimitOutputTool(BaseTool):
             root_file_full = root_files_found[0]
         
             # standard ROOT way of getting info from a tree. Makes a dict with quantiles as the keys and limits as the values. 
-            limit_file = TFile.Open(root_file_full)
+            limit_file = TFile.Open(str(root_file_full))
             limit_tree = limit_file.Get("limit")
 
             limit_dict = {}

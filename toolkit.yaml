@@ -76,16 +76,12 @@ config:
     description: Enable INSPIRE query caching.
     type: boolean
     default: false
-  - name: datacards_by_mass
-    description: json file which can be loaded into a python dict with masses as keys and absolute paths to CMS Combine datacards as values
-    type: path
-    required: false
   - name: combine_container
     description: singularity container used to run CMS Combine outside of a CMSSW environment
     type: path
     required: false
   - name: combine_directory
-    description: the path to your clone of the combine repo, ending with HiggsAnalysis/CombinedLimit, e.g. path/to/HiggsAnalysis/CombinedLimit
+    description: the path to your clone of the combine repo, ending with HiggsAnalysis/CombinedLimit, e.g. /path/to/HiggsAnalysis/CombinedLimit.
     type: path
   - name: blank_agent_cmd
     description: Command template for the blank-slate agent the reverse bundle
@@ -220,7 +216,6 @@ bundles:
     deps: [awkward>=2.8.0, uproot>=5.7.0, pyhepmc>=2.13]
   # ── Statistical analysis in CMS Combine ───────────
   combine: 
-    requires: [datacards_by_mass]
     deps: [root, pyyaml>=6.0]
     # note: the root version that Combine itself needs will be included in the container or CMSSW environment you use to run Combine.
     # It is included as a dependency here purely for ReadLimitOutputTool.

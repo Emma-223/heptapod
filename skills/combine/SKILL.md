@@ -33,19 +33,25 @@ Typically, we calculate limits for several different values of some physical qua
 
 Combine has two methods for setting limits:
 
-- `AsymptoticLimits`: Simple, fast calculation which relies on an approximation that is valid for large event yields. Uses the LHC-style test statistic.
+- `AsymptoticLimits`: Simple, fast calculation which relies on an approximation that is valid for large event yields. Uses the LHC-style test statistic. This method prdouces limits for all quantiles and the observed limit in a single command, unless it is blinded, in which case it omits the observed limit.
 
 - `HybridNew`: Calculates limits by throwing toys in the signal+background and background-only hypotheses, then comparing the resulting distributions. Accurate for any magnitude of event yields as long as a large number of toys are used, but can become computationally intensive. Note that `HybridNew` uses `-T` to specify number of toys, in contrast to other Combine methods that use `-t`.
 
     - `HybridNew` can be used with a few different combinations of test statistic and nuisance parameter treatment. The options for these are given below:
       
-    - Most often used is LHC-style, which is so common it has a shortcut option: `--LHCmode LHC-limits`
+        - Most often used is LHC-style, which is so common it has a shortcut option: `--LHCmode LHC-limits`
  
-    - LEP-style: `--testStat LEP --generateNuisances=1 --fitNuisances=0`
+        - LEP-style: `--testStat LEP --generateNuisances=1 --fitNuisances=0`
  
-    - TEV-style: `--testStat TEV --generateNuisances=0 --generateExternalMeasurements=1 --fitNuisances=1`
+        - TEV-style: `--testStat TEV --generateNuisances=0 --generateExternalMeasurements=1 --fitNuisances=1`
+ 
+    - `HybridNew` runs one quantile of expected limit or the observed limit per command. For expected limits, use the `--expectedFromGrid=[quantile]` option. For observed limits, omit the `--expectedFromGrid` option. Note that the use of this option does NOT automatically imply a grid generation calculation. `HybridNew` can be run as a single Combine command in the same way as `AsymptoticLimits`, it just takes longer.
+ 
+    - Example `HybridNew` command to run interactivley: `combine -M HybridNew [datacard] --LHCmode LHC-limits --expectedFromGrid=0.5 --rMin 0.5 --rMax 1.5 -s -1 -T 100` -> This would run a limits with toys calculation using 100 toys, setting the minimum r to 0.5 and maximum r to 1.5, for the median expected limit.
 
-Both methods can be made more accurate by scanning over many values of `r`, see below section on [grid generation](#Special-case:-grid-generation).
+## Special Case
+
+Both methods (`AsymptoticLimits` and `HybridNew`) can be made more accurate by scanning over many values of `r`, see below section on [grid generation](#Special-case:-grid-generation). 
 
 # The info.json file
 
@@ -154,7 +160,7 @@ This would add the options `--setParameters param_x=0.1 --freezeParameters param
 For tasks you run interactively (i.e. NOT as HTCondor jobs) a `RunCombineCommand` tool is provided.
 It reads a command from info.json and runs it. 
 This tool DOES NOT support running over multiple primary keys at once.
-It is intended for short, simple tasks.
+
 `RunCombineCommand` will add the location of the output file to info.json.
 The tool will automatically create sub-directories for each primary key within the directory specified as `output_directory`.
 
@@ -179,6 +185,8 @@ Sometimes we wish to run the same command with `r` fixed at different values.
 This is called "grid generation", and you can read more about it in **`references/gridGeneration.md`**. 
 The lists of r values, split up among several condor jobs, can be added to info.json by calling `AddRListsToInfoJSON`.
 If the key added by `AddRListsToInfoJSON` is provided to `WriteCondorFiles` in the `r_lists_key` argument, then the resulting condor files will run grid generation with multiple jobs submitted by each `condor.sub` file.
+
+It is NOT recommended to run grid generation interactively.
 
 # More Information
 

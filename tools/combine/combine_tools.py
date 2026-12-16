@@ -664,12 +664,14 @@ class CollectResultsTool(BaseTool):
 
 class PlotTestStatsFromRootFileTool(BaseTool):
     """
-    Reads a test_stat_distributions.root file and saves the plot of each test statistic distribution in the file as a png and/or pdf file. Returns the path to the directory containing the plot files. Returns a formatted error if test_stat_distributions.root does not exist at the provided path.
+    Reads a root file generated with the HybridNew method and saves the plot of each test statistic distribution as a png and/or pdf file. Returns the path to the directory containing the plot files. Returns a formatted error if test_stat_distributions.root does not exist at the provided path. The command used to generate the input root file MUST be created with the HybridNew method, and MUST have included the options --saveHybridResult --saveToys.
 
     Args:
     file_type: Type of image file for plots. 'png' for .png files, 'pdf' for .pdf files, or 'both' to produce one png and one pdf of each plot.
-    path_to_root_file: The directory containing test_stat_distributions.root, relative to the working directory.
+    root_file: The root file to read, relative to the working directory.
     plot_dir: Directory in which to save the plots, relative to the working directory.
+    container: True/False, will we run in a container?
+    mass: the signal mass hypothesis, which is specified in the file name as mH[number].
 
     Returns (JSON):
     {"status": "ok", "plots_dir": <path>}
@@ -680,35 +682,81 @@ class PlotTestStatsFromRootFileTool(BaseTool):
         default = "pdf",
         description = "Type of image file for plots. 'png' for .png files, 'pdf' for .pdf files, or 'both' to produce one png and one pdf of each plot."
     )
-    path_to_root_file: str = RuntimeField(
-        description = "The directory containing test_stat_distributions.root, relative to the working directory."
+    root_file: str = RuntimeField(
+        description = "The root file to read, relative to the working directory."
     )
     plot_dir: str = RuntimeField(
         default = "test_stat_plots",
         description = "Directory in which to save the plots, relative to the working directory."
+    )
+    container: bool = RuntimeField(
+        default = False,
+        description = "True/False, will we run in a container?"
+    )
+    mass: int = RuntimeField(
+        description = "the signal mass hypothesis"
     )
 
     # ========== State Fields ==========
     base_directory: str = StateField(
         description = "working directory"
     )
+    combine_directory: str = StateField(
+        description = "/path/to/HiggsAnalysis/CombinedLimit",
+        default = "/code/HiggsAnalysis/CombinedLimit" #
+    )
+    combine_container: str = StateField(
+        description = "container containing CMS Combine, if using"
+    )
 
     def _run(self)-> str:
-        root_file = _safe_path(self.base_directory, self.path_to_root_file +"/test_stat_distributions.root")
-        if not root_file.exists:
-            raise self.format_error(
+        file_type = self.file_type.strip().lower()
+        if file_type not in ("png", "pdf", "both"):
+            return self.format_error(
+                error="wrong file type specified",
+                reason="the file_type argument can be 'pdf', 'png', or 'both'.",
+                context=f"file_type={self.file_type}",
+                suggestion="use 'pdf' or 'png' in the file_type argument, or 'both' to make one of each."
+            )
+
+        root_file = _safe_path(self.base_directory, self.root_file)
+        if not root_file.exists():
+            return self.format_error(
                 error="file does not exist",
-                reason=f"no file test_stat_distributions.root found in {self.path_to_root_file}",
+                reason=f"no file found named {self.root_file}",
                 suggestion="check that the provided path is correct and relative to the working directory"
             )
-            
-        tfile = TFile.Open(str(root_file))
-        canvas_names = tfile.GetListOfKeys()
-        
-        plot_dir_path_relative = self.path_to_root_file +"/"+ self.plot_dir
-        output_dir = _safe_path(self.base_directory, plot_dir_path_relative)
+
+        output_dir = _safe_path(self.base_directory, self.plot_dir)
+
         if not output_dir.exists():
             output_dir.mkdir(parents=True)
+
+        plot_script = self.combine_directory + "/test/plotTestStatCLs.py"
+        plot_cmd = f"python3 {plot_script} --poi r --val all --mass {self.mass} --input {Path(self.root_file).name}"
+
+        if self.container:
+            cmd_to_run = f"apptainer exec --no-home -B {self.base_directory} {self.combine_container} {plot_cmd}"
+        else:
+            cmd_to_run = plot_cmd
+        cmd_file = output_dir / "cmd_testStatCLs.txt"
+        cmd_file.write_text(cmd_to_run)
+
+        root_file_dir = root_file.parent
+
+        process = subprocess.run(cmd_to_run.split(),capture_output=True,text=True,cwd=root_file_dir)
+
+        # save stderr and stdout for later reference
+        output_lines = process.stdout.split("\n")
+        std_out_file = root_file_dir / "std_out_plotTestStatCLs.txt"
+        std_err_file = root_file_dir / "std_err_plotTestStatCLs.txt"
+        std_out_file.write_text(process.stdout)
+        std_err_file.write_text(process.stderr)
+
+        output_file = root_file_dir / "test_stat_distributions.root"
+
+        tfile = TFile.Open(str(output_file))
+        canvas_names = tfile.GetListOfKeys()
             
         for cname in canvas_names:
             print(cname.GetName())
@@ -716,19 +764,9 @@ class PlotTestStatsFromRootFileTool(BaseTool):
             
             save_name = cname.GetName().replace("qmu","testStatPlot")
             save_path = str(output_dir / save_name)
-            if "png" in self.file_type.lower():
+            if file_type in ("png", "both"):
                 c.Print(save_path+".png")
-            elif "pdf" in self.file_type.lower():
+            if file_type in ("pdf", "both"):
                 c.Print(save_path+".pdf")
-            elif "both" in self.file_type.lower():
-                c.Print(save_path+".png")
-                c.Print(save_path+".pdf")
-            else:
-                return self.format_error(
-                    error="wrong file type specified",
-                    reason="the file_type argument can be 'pdf', 'png', or 'both'.",
-                    context=f"file_type={self.file_type}",
-                    suggestion="use 'pdf' or 'png' in the file_type argument, or 'both' to make one of each."
-                )
 
         return json.dumps({"status":"ok", "plots_dir": str(output_dir)})
